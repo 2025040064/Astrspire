@@ -14,6 +14,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Send timing, busy exclusion and partial writes", Send),
     ("Send cancellation, timeout and compatibility chunks", StopSending),
     ("Capture boundaries, snapshots and invariant export", Record),
+    ("Swift 23000-frame eight-channel capture, frozen view and lossless export", ContinuousCapture),
     ("Capture quota, overflow and nonfatal disk error", CaptureLimits),
     ("Portable and local JSON validation", Portable)
 };
@@ -220,6 +221,60 @@ async Task Record()
         Verify(state.Wave!.Count == 4 && state.Sent == 2 && !state.Recording);
     }
     finally { CultureInfo.CurrentCulture = before; }
+}
+
+async Task ContinuousCapture()
+{
+    string directory = Path.Combine(temporary, "continuous-capture");
+    await using var capture = new Capture(directory);
+    await capture.BeginSegmentAsync(WireProtocol.FireWater, 0.001, DemoSignal.Serial);
+    await capture.StartAsync("COM10");
+    byte[] chunk = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("d:1,2,3,4,5,6,7,8\n", 500)));
+    for (int batch = 0; batch < 40; batch++) Verify(capture.Ingest(chunk, Direction.RX));
+    await capture.FreezeAsync(true);
+    var first = await capture.SnapshotAsync(true, 30, 30, 350, 1.1, 3.5);
+    for (int batch = 0; batch < 6; batch++) Verify(capture.Ingest(chunk, Direction.RX));
+    var second = await capture.SnapshotAsync(true, 30, 30, 350, 1.1, 3.5);
+    Verify(second is { Error: null, Dropped: 0, Recording: true });
+    Verify(second.Received == chunk.Length * 46 && second.Rows.Length == 1600);
+    var frozen = first.Wave ?? throw new InvalidOperationException("missing initial wave snapshot");
+    var current = second.Wave ?? throw new InvalidOperationException("missing current wave snapshot");
+    Verify(frozen.Count == 20_000 && current.Count == 23_000);
+    for (int channel = 0; channel < 8; channel++)
+    {
+        Verify(frozen.Series[channel].SequenceEqual(current.Series[channel]),
+            $"frozen channel {channel} changed while live capture continued");
+        Verify(current.Stats[channel].Count == 23_000 &&
+            current.Stats[channel].Latest == channel + 1);
+    }
+    Verify(current.Cursors[0]!.Values.SequenceEqual(new float[] { 1, 2, 3, 4, 5, 6, 7, 8 }));
+
+    var columns = ChannelOptions.Defaults().Select(x => x.Name).ToArray();
+    string raw = Path.Combine(temporary, "continuous.bin");
+    string csv = Path.Combine(temporary, "continuous.csv");
+    await capture.ExportAsync(ExportKind.Raw, raw, columns);
+    await capture.ExportAsync(ExportKind.Csv, csv, columns);
+    byte[] bytes = File.ReadAllBytes(raw);
+    Verify(bytes.Length == chunk.Length * 46);
+    for (int batch = 0; batch < 46; batch++)
+        Verify(bytes.AsSpan(batch * chunk.Length, chunk.Length).SequenceEqual(chunk));
+    string[] lines = File.ReadAllLines(csv);
+    Verify(lines.Length == 23_001 && lines[1] == "0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0");
+    for (int index = 1; index < lines.Length; index++)
+    {
+        string[] values = lines[index].Split(',');
+        Verify(values.Length == 9);
+        Verify(Math.Abs(double.Parse(values[0], CultureInfo.InvariantCulture) - (index - 1) * 0.001) < 1e-10);
+        for (int channel = 1; channel <= 8; channel++)
+            Verify(float.Parse(values[channel], CultureInfo.InvariantCulture) == channel);
+    }
+
+    capture.Ingest("partial"u8.ToArray(), Direction.RX);
+    await capture.BeginSegmentAsync(WireProtocol.JustFloat, 0.01, DemoSignal.Serial);
+    capture.Ingest(new byte[] { 0, 0, 128, 63, 0, 0, 128, 127 }, Direction.RX);
+    var switched = await capture.SnapshotAsync(true);
+    Verify(switched.Wave!.Count == 1 && switched.Wave.Stats[0].Latest == 1 && switched.Invalid == 0);
+    await capture.StopAsync();
 }
 
 async Task CaptureLimits()
