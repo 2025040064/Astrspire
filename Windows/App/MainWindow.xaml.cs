@@ -168,6 +168,7 @@ public partial class MainWindow : Window
         WavePanel.Visibility = wave ? Visibility.Visible : Visibility.Collapsed;
         TerminalButton.BorderBrush = (System.Windows.Media.Brush)FindResource(wave ? "Border" : "Accent");
         WaveButton.BorderBrush = (System.Windows.Media.Brush)FindResource(wave ? "Accent" : "Border");
+        if (!wave) DrawTerminal();
     }
 
     private async void OnTick(object? sender, EventArgs e)

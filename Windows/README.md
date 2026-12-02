@@ -18,6 +18,7 @@
 
 ```powershell
 dotnet run --project Windows/Tests -c Release
+dotnet run --project Windows/UiTests -c Release -- Windows/artifacts
 pwsh -NoProfile -File Windows/Build-Portable.ps1
 ```
 
