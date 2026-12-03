@@ -157,6 +157,41 @@ internal static class Program
                     persisted.Current.Commands.Single().Title != "查询状态")
                     throw new InvalidOperationException("Preset or command did not persist.");
                 Console.WriteLine("PASS save, apply and persist learning preset without connecting");
+
+                Dialog(() => Open("ShowSettings"), "设置", dialog =>
+                {
+                    var toggles = Descendants<CheckBox>(dialog).ToDictionary(x => (string)x.Content);
+                    toggles["以 HEX 显示"].IsChecked = true;
+                    toggles["显示时间"].IsChecked = false;
+                    toggles["跟随新日志"].IsChecked = false;
+                    Press(dialog, "保存");
+                });
+                await (Task)typeof(MainWindow).GetField("settingsWrite", flags)!.GetValue(window)!;
+                persisted = Configuration.Load(Path.Combine(directory, "settings.json"));
+                if (((CheckBox)window.FindName("HexDisplay")).IsChecked != true ||
+                    ((CheckBox)window.FindName("Timestamps")).IsChecked != false ||
+                    ((CheckBox)window.FindName("AutoScroll")).IsChecked != false ||
+                    !persisted.Current.HexLog || persisted.Current.Timestamps || persisted.Current.Scroll)
+                    throw new InvalidOperationException("Settings dialog did not update the terminal and saved preferences.");
+                Console.WriteLine("PASS settings dialog updates and persists terminal display options");
+
+                await capture.StartAsync("local UI fixture");
+                capture.Ingest("before clear\n"u8.ToArray(), Direction.RX);
+                await (Task)update.Invoke(window, null)!;
+                Open("ClearLog");
+                await (Task)update.Invoke(window, null)!;
+                if (terminal.Items.Count != 0) throw new InvalidOperationException("Clear did not empty the displayed terminal.");
+                capture.Ingest("after clear\n"u8.ToArray(), Direction.RX);
+                await (Task)update.Invoke(window, null)!;
+                var afterClear = await capture.SnapshotAsync();
+                if (terminal.Items.Count != 1 || !afterClear.Recording)
+                    throw new InvalidOperationException("Clear stopped capture or prevented new rows from appearing.");
+                string rawExport = Path.Combine(directory, "clear-recording.bin");
+                await capture.ExportAsync(ExportKind.Raw, rawExport, ChannelOptions.Defaults().Select(x => x.Name).ToArray());
+                if (!File.ReadAllBytes(rawExport).AsSpan().SequenceEqual("before clear\nafter clear\n"u8))
+                    throw new InvalidOperationException("Clearing the terminal changed the recorded RX export.");
+                await capture.StopAsync();
+                Console.WriteLine("PASS clearing the terminal preserves recording, later RX and raw export");
             }
             catch (Exception error)
             {
